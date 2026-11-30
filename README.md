@@ -1,419 +1,206 @@
-# Znero International — Wholesale SMS Switching Platform
+# Znero International — User Manual
 
-A high-throughput wholesale SMS switching platform built on a Go modular monolith backend with a SvelteKit admin frontend. Designed for multi-tenant wholesale telecom operations: platform operators, resellers, and customer organizations each get scoped access to routing, rate sheets, billing, SMPP sessions, and analytics.
-
----
-
-## 1. Prerequisites & Local Setup
-
-### Required Software
-
-| Tool | Version | Notes |
-|---|---|---|
-| Go | 1.23+ | Backend runtime |
-| Node.js | 20 LTS+ | Frontend build |
-| PostgreSQL | 16 or 17 | Primary database |
-| Apache Kafka | 3.6+ | KRaft mode (no ZooKeeper needed) |
-| Java | JDK/JRE 17+ | Required to run Kafka |
-
-### Clone & Configure
-
-```bash
-git clone https://github.com/Shovonx47/Znero-SMS-Gateway_SMPP.git
-cd Znero-SMS-Gateway_SMPP
-```
-
-Copy the environment template and fill in your values:
-
-```bash
-cp .env.example .env
-```
-
-Open `.env` and set at minimum:
-
-- `DATABASE_URL` — your PostgreSQL connection string
-- `TEST_DATABASE_URL` — a separate database for the test suite
-- `KAFKA_HOME` — absolute path to your Kafka installation directory
-- `JWT_ACCESS_SECRET` — a random string, minimum 32 characters
-- `MFA_ENCRYPTION_KEY` — 64-character hex string (32 bytes, AES-256-GCM)
-- `SECRETS_ENCRYPTION_KEY` — 64-character hex string (32 bytes, AES-256-GCM)
-- `CORS_ALLOWED_ORIGINS` — set to your frontend origin (e.g. `http://127.0.0.1:5173`)
-
-### Start Everything Locally (Windows)
-
-A single script starts Kafka, builds the Go binary, and launches all backend workers plus the frontend dev server:
-
-```powershell
-.\scripts\demo-up.ps1
-```
-
-Then open **http://127.0.0.1:5173** in your browser.
-
-To stop all services cleanly:
-
-```powershell
-.\scripts\demo-down.ps1
-```
-
-### Start Services Individually
-
-**Kafka:**
-```powershell
-.\scripts\start-kafka.ps1
-```
-
-**Backend (all roles in one process):**
-```powershell
-cd backend
-go build -o ..\bin\znero.exe .\cmd\api
-..\bin\znero.exe -role=all
-```
-
-Or start individual roles separately:
-```powershell
-znero.exe -role=api         # REST API + WebSocket on :8080
-znero.exe -role=smpp        # Customer SMPP server on :2776
-znero.exe -role=dispatcher  # Outbound provider bind manager
-znero.exe -role=analytics   # Rollup worker
-znero.exe -role=reaper      # Session/hold expiry worker
-znero.exe -role=webhook     # Delivery receipt webhook relay
-znero.exe -role=poller      # Provider DLR polling
-```
-
-**Frontend:**
-```bash
-cd frontend
-npm install
-npm run dev
-```
+Znero is a wholesale SMS switching platform. There are three types of accounts: **Platform Admin** (runs the platform), **Reseller** (buys capacity and sells to their own customers), and **Customer** (sends SMS traffic). Each role sees only the parts of the platform relevant to them.
 
 ---
 
-## 2. Database Setup
+## Logging In & Your Account
 
-### Create Databases & Role
+Go to the platform URL and sign in with your email and password. If two-factor authentication is enabled on your account, you will be asked for a one-time code after entering your password. Use an authenticator app to get the code.
 
-Connect to PostgreSQL as a superuser and run:
+To change your password at any time, click your avatar in the top-right corner and go to **Change Password**.
 
-```sql
-CREATE ROLE znero_app WITH LOGIN PASSWORD 'your_password_here';
-CREATE DATABASE znero_dev  OWNER znero_app;
-CREATE DATABASE znero_test OWNER znero_app;
-GRANT ALL PRIVILEGES ON DATABASE znero_dev  TO znero_app;
-GRANT ALL PRIVILEGES ON DATABASE znero_test TO znero_app;
-```
-
-Update `DATABASE_URL` and `TEST_DATABASE_URL` in your `.env` with the matching credentials.
-
-### Run Migrations
-
-```powershell
-.\scripts\migrate-up.ps1
-```
-
-Or using the `golang-migrate` CLI directly from the backend directory:
-
-```bash
-cd backend
-migrate -path migrations -database "postgres://znero_app:password@localhost:5432/znero_dev?sslmode=disable" up
-```
-
-Migrations live in `backend/migrations/`. They are numbered sequentially (`000001` → `000016`). The schema covers organizations, users, RBAC roles/permissions, rate sheets, routing rules, wallets, billing, messaging, SMPP sessions, audit logs, and customer impersonation.
-
-### Seed Initial Data
-
-To create the platform super admin and system roles on a fresh database:
-
-```powershell
-.\scripts\bootstrap-admin.ps1
-```
-
-To seed a full demo dataset (30 days of traffic, sample customers, providers, rate cards):
-
-```bash
-cd backend
-go run ./cmd/seeddemo -db="postgres://znero_app:password@localhost:5432/znero_dev?sslmode=disable"
-```
+To see all active sessions on your account, go to **Settings → Sessions** and revoke any you do not recognise.
 
 ---
 
-## 3. Features
+## Platform Admin
 
-### Multi-Tenant Organization Hierarchy
-- **Platform** (root) → **Resellers** → **Customers** — stored as a materialized path tree
-- Each tier sees only its own data; resellers see aggregated rollups of their customers
-- Full RBAC with system roles (Super Admin, Org Admin, Maker, Viewer) and custom roles per organization
+The Platform Admin has full visibility of everything: all customers, all traffic, all providers, all finances, and all system controls.
 
-### Routing Engine
-- Priority-ordered provider route tables with country and prefix-level matching
-- Masking and non-masking route categories with separate rate plan assignments
-- Real-time route override and fallback chain management
+### Dashboard & Live Monitoring
 
-### Rate Sheets & Billing
-- Masking and non-masking rate cards with per-destination pricing
-- Prepaid wallet deduction and postpaid credit-limit enforcement
-- Automatic hold-on-submit with resolution on delivery or expiry
-- VAT-inclusive rate display; buy/sell margin tracking per message
+- **System Status** shows whether the platform services are online and healthy. It refreshes live.
+- **NOC & Live TPS** is the real-time network operations view. It shows messages per second, provider connection status (Online/Offline), active SMPP sessions, and a live traffic chart updated every second. Use this to spot problems as they happen.
+- **Executive Dashboard** shows platform-wide aggregated traffic, revenue, and margin figures over time.
+- **Alert Rules** lets you create threshold-based alerts (e.g. TPS drops below a value, a provider goes offline). Go to **Alerts**, click **New Alert**, choose the metric, set the threshold, and save. Triggered alerts appear under **Incidents**.
 
-### Messaging & SMPP
-- Customer-facing SMPP server on port 2776 (bind_transceiver, bind_transmitter, bind_receiver)
-- Outbound provider bind manager with reconnect and TPS throttling
-- Message Explorer with per-message status, cost, and delivery receipt tracking
-- Inbound number assignment and inbound message routing
-- Unmatched DLR reconciliation and webhook relay for delivery notifications
+### Managing Upstream Providers
 
-### Analytics & Visibility
-- Real-time WebSocket live hub: live TPS, active session counts, online/offline provider state
-- 1-second analytics rollup worker producing per-customer and platform-wide aggregates
-- Traffic charts, KPI tiles, and session health panels on the dashboard
+Providers are the upstream carriers that actually deliver SMS traffic.
 
-### Customer Impersonation
-- Super Admin can log in as any customer user with one click (no password exchange)
-- Reseller Org Admin can impersonate only users belonging to their own child customers
-- Persistent impersonation banner with one-click return to admin session
-- Full audit trail: `auth.impersonate.start` and `auth.impersonate.end` events logged
+- Go to **Providers** to see all configured providers.
+- To add a provider, click **Add Provider**, fill in the provider name, SMPP host/port, system ID, and password, then save. The platform will attempt to bind immediately.
+- Each provider entry shows its connection status (Online/Offline), the number of active binds, and TPS. Click a provider to view or edit its settings, coverage, and connection history.
+- **Provider Coverage** shows the destination prefixes each provider can deliver to, with their associated buy rates.
 
-### Security
-- Argon2id password hashing
-- RFC 6238 TOTP-based MFA
-- Rotating refresh tokens (opaque, hashed at rest)
-- AES-256-GCM encryption for SMPP provider credentials and TOTP secrets at rest
-- Default-deny RBAC on every API endpoint
-- Immutable audit log (database trigger prevents updates/deletes)
+### Rate Cards
 
----
+Rate cards define how much the platform pays for outbound traffic (buy cards) and how much customers are charged (sell cards).
 
-## 4. Technology Stack
+- **Provider Buy Cards** — go to **Rates → Provider Buy Cards**. Click **New Rate Card**, name it, link it to a provider, and add destination rates. Rates can be imported from a spreadsheet using the **Import Center** under Master Data.
+- **Customer Sell Cards** — go to **Rates → Customer Sell Cards**. Create a sell card and add per-destination rates. Rates have a Masking or Non-Masking category.
+- **Rate Card Assignments** — this is where you link a sell card to a customer. Go to **Rates → Rate Card Assignments**, find the customer, and assign a rate card for Masking and/or Non-Masking traffic.
+- **Margin & Deficit Report** shows the spread between what the platform pays and what it charges, per destination and per customer. Use this to spot where the platform is running at a deficit.
+- **Rate Calculator & Lookup** — enter a destination number to see which rate applies and what the cost would be.
+- **Upcoming Rate Changes** shows all rate card revisions that are scheduled to take effect in the future.
 
-| Layer | Technology |
-|---|---|
-| **Backend language** | Go 1.23 |
-| **HTTP framework** | Fiber v2 |
-| **Database** | PostgreSQL 16/17 via `pgx/v5` |
-| **Migrations** | `golang-migrate` |
-| **Message broker** | Apache Kafka (KRaft, no ZooKeeper) via `franz-go` |
-| **Frontend framework** | SvelteKit 2 + Svelte 5 Runes |
-| **Frontend build** | Vite 7 |
-| **Styling** | Tailwind CSS v4 |
-| **Authentication** | JWT access tokens + opaque rotating refresh tokens |
-| **Password hashing** | Argon2id |
-| **MFA** | RFC 6238 TOTP |
-| **At-rest encryption** | AES-256-GCM |
-| **SMPP protocol** | Custom Go implementation |
-| **Phone number parsing** | `nyaruka/phonenumbers` |
-| **Decimal arithmetic** | `shopspring/decimal` |
+### Routing
 
-### Repository Layout
+The routing engine decides which provider a message is sent through.
 
-```
-.
-├── backend/
-│   ├── cmd/api/          # Main entrypoint; role flag selects which workers start
-│   ├── cmd/seeddemo/     # Demo data seeder
-│   ├── internal/         # All domain modules (auth, org, rbac, routing, rates, billing, smpp, …)
-│   ├── migrations/       # Numbered SQL up/down migration files
-│   └── pkg/              # Shared packages (httpx, database, crypto, kafkaclient, tokens, logx)
-├── frontend/
-│   └── src/
-│       ├── lib/          # Shared components, API client, auth state
-│       └── routes/       # SvelteKit file-based routes
-├── scripts/              # PowerShell helper scripts (start, stop, seed, migrate, test)
-├── docs/                 # Architecture and design documentation
-└── .env.example          # Environment variable template
-```
+- **Route Plans** — go to **Routing → Route Plans**. A route plan is an ordered list of providers for a given destination. Click **New Route Plan**, name it, pick a country, and add providers in priority order. The engine tries each in order and fails over to the next if one is unavailable.
+- **Customer Assignments** — go to **Routing → Customer Assignments** to assign a route plan to a specific customer. A customer without an assigned route plan cannot send messages.
+- **Routing Rules** let you override routing based on more specific conditions (e.g. sender ID, prefix). Go to **Routing → Routing Rules** to add or edit rules.
+- **Route Simulator** — go to **Routing → Route Simulator**, enter a destination number and a customer, and the simulator shows exactly which provider would handle the message and at what cost, without sending anything.
+- **Kill Switch** — go to **Routing → Kill Switch** to immediately halt all outbound traffic to a specific provider or country. This is an emergency control. Confirm carefully before activating.
 
----
+### Customers
 
-## 5. Production Deployment (aaPanel / cPanel / Linux Server)
+- Go to **Customers** to see all customer organisations.
+- To create a new customer, click **New Customer**, fill in the organisation name, billing type (Prepaid or Postpaid), and credit settings.
+- Click a customer row to open their detail pane. From here you can view and edit their profile, see their SMPP accounts, API keys, assigned rate cards, wallet balance, and connection sessions.
+- **SMPP Accounts** — from the customer detail pane, go to the SMPP tab to create a new SMPP account for the customer. Set a system ID and password. The customer uses these credentials to connect their system to the platform SMPP server.
+- **API Keys** — from the customer detail pane, go to the API Keys tab to issue an API key the customer can use for HTTP submission.
+- **Login as Customer** — if you need to see exactly what a customer sees, click the **Login as Customer** button in the customer detail header. A banner will appear at the top of the screen showing you are in impersonation mode. Click **Back to Admin** in the banner or the top bar to return to your own account.
 
-### Overview
+### Sender IDs
 
-The backend compiles to a single static binary. The frontend builds to a folder of static files. Both can be served from any Linux server. aaPanel and cPanel are both supported.
+- Go to **Sender IDs** to review all sender ID requests submitted by customers.
+- Each request shows the requested sender name, the customer, and the current approval status.
+- To approve or reject, click the row and use the action buttons. Approved sender IDs become available to that customer for outbound traffic.
 
----
+### Wallets & Billing
 
-### Step 1 — Server Requirements
+- **Wallets & Balances** shows the wallet balance for every customer. Balances highlighted in orange are low; those in red are negative or over the credit limit.
+- To top up a prepaid wallet, click the wallet row, then click **Add Funds**, enter the amount, and confirm.
+- **Invoices & Payments** lists all invoices. Click any invoice to view the line items or mark it as paid.
+- **Ledger Reconciliation** shows the full transaction ledger across all customers. Use this to reconcile charges against actual traffic and spot discrepancies.
 
-- Ubuntu 22.04 / CentOS 8+ (or any modern Linux)
-- PostgreSQL 16+ installed and running
-- Kafka 3.6+ installed with Java 17+ (or use a managed Kafka service)
-- Go 1.23+ installed (only needed if building on the server; you can also build locally and upload the binary)
-- Node.js 20 LTS+ installed (only needed to build the frontend; not required at runtime)
-- Nginx (available in aaPanel under Web → Nginx, or cPanel via Apache/Nginx Manager)
+### Messaging
+
+- **Messages Explorer** shows every individual message that has passed through the platform. Use the **Filter** panel (Status, Destination, Sender ID, Customer, Connection) to narrow the results. Click any row to see the full message record including cost, provider, delivery receipt, and all timestamps.
+- **SMPP Sessions** shows all currently active customer SMPP connections, with bind type, TPS, and session count.
+- **Queue Backlog** shows messages that are waiting to be dispatched. If the backlog is growing unexpectedly, check provider connectivity in the NOC view.
+- **Unmatched DLRs** shows delivery receipts received from providers that could not be matched to an outbound message. This usually indicates timing mismatches or message ID misalignment with the provider.
+- **Reconciliation & Settlement** provides a view of traffic volumes against expected delivery receipts for a given period, to verify that all sent messages have been accounted for.
+
+### Inbound Messages
+
+- **Inbound Numbers** lists all long numbers or short codes configured for inbound reception.
+- **Inbound Messages** shows messages received on those numbers.
+
+### Access & Tenancy
+
+- **Organizations** shows the full organization tree: platform, resellers, and customers. Click any org to view or edit its details.
+- **Users & Invites** shows all users across the platform. To invite a new user, click **Invite User**, enter their email, select their organisation, and assign a role. They receive an invitation email to set their password.
+- **Roles & Permissions** lets you view and edit roles. Each role is a named set of permissions. System roles (Super Admin, Org Admin, Maker, Viewer) are built in. You can create custom roles for more granular access control.
+- **Audit Logs** is a tamper-proof record of every significant action on the platform (logins, configuration changes, impersonation events, permission changes). Filter by actor, action type, or date range.
+
+### Master Data
+
+- **Countries** and **Operators** are the reference tables for all destinations. Keep these up to date for accurate prefix matching.
+- **Number Prefixes** is the routing prefix table that maps number ranges to countries and operators.
+- **Import Center** lets you upload spreadsheets to bulk-import prefix tables or rate card data. Download the template, fill it in, and upload.
+- **Number Lookup** — enter any phone number to see which country and operator it resolves to, based on the current prefix table.
+- **Transform Rules** let you define number normalisation rules (e.g. strip a leading zero, add a country code) that run on every outbound message before routing.
+
+### Settings
+
+- **Settings** (platform-level) contains global configuration such as default billing terms, platform name, and notification settings.
+- **Exports** lets you download traffic reports, billing summaries, and audit extracts as CSV files.
 
 ---
 
-### Step 2 — Build the Artifacts
+## Reseller
 
-**On your local machine (recommended):**
+A Reseller buys capacity from the platform and manages their own set of customers.
 
-```bash
-# Backend binary for Linux (cross-compile from Windows)
-cd backend
-set GOOS=linux
-set GOARCH=amd64
-go build -o znero ./cmd/api
+### Dashboard
 
-# Frontend static build
-cd ../frontend
-npm install
-npm run build
-# Output is in frontend/build/
-```
+- **Reseller Dashboard** shows aggregated traffic and financial metrics across all customers under your account. You see total messages, delivery rate, revenue, and cost for your subtree only.
+- **Customer Dashboard** shows the same breakdown but filtered per customer. Use the customer selector to drill into an individual account.
 
-Upload `znero` (binary) and `frontend/build/` (static folder) to your server via FTP, SFTP, or the aaPanel file manager.
+### Your Customers
 
----
+- Go to **Customers** to see all customer organisations under your reseller account.
+- You can view each customer's SMPP accounts, API keys, wallet balance, and traffic.
+- **Login as Customer** — if you need to troubleshoot on behalf of one of your customers, click **Login as Customer** in the customer detail header. A banner will confirm you are viewing as that customer. Click **Back to Admin** to return.
 
-### Step 3 — Database on the Server
+### Rates
 
-Connect to PostgreSQL on the server and create the role and databases:
+- **My Cost Rate Card** — go to **Rates → My Cost Rate Card** to see the rates the platform charges you for each destination.
+- **Customer Sell Cards** — go to **Rates → Customer Sell Cards** to set up rate cards for your customers. You set the rates your customers pay; the margin between your cost rate and your sell rate is your earnings.
+- **Rate Card Assignments** — assign a sell card to each of your customers under **Rates → Customer Assignments**.
+- **Rate Calculator & Lookup** and **Upcoming Rate Changes** are also available to you.
 
-```sql
-CREATE ROLE znero_app WITH LOGIN PASSWORD 'strong_password_here';
-CREATE DATABASE znero_prod OWNER znero_app;
-GRANT ALL PRIVILEGES ON DATABASE znero_prod TO znero_app;
-```
+### Wallets & Billing
 
-Run migrations from the server (upload the `backend/migrations/` folder and the `migrate` binary):
+- **Wallets & Balances** shows the wallet balance for each of your customers. Top up prepaid wallets by clicking the wallet and selecting **Add Funds**.
+- **Invoices & Payments** shows invoices for your customers and invoices from the platform to your account.
 
-```bash
-migrate -path ./migrations \
-  -database "postgres://znero_app:strong_password_here@localhost:5432/znero_prod?sslmode=disable" \
-  up
-```
+### Messaging
 
-Then run the bootstrap to create the first Super Admin:
+- **Messages Explorer** shows all traffic from your customers. Filter by customer, destination, status, or sender ID.
+- **SMPP Sessions** shows active SMPP connections for your customers.
 
-```bash
-./znero -role=bootstrap
-```
+### Users & Roles
 
-Or set initial credentials through the seeder if applicable.
+- Go to **Users & Invites** to manage users within your reseller organisation. Invite new users, assign roles, and deactivate accounts as needed.
+- Go to **Roles & Permissions** to create custom roles for your organisation if the default roles do not fit your team structure.
+- **Audit Logs** shows all actions taken within your organisation.
+
+### Sender IDs
+
+- Go to **Sender IDs** to review and approve sender ID requests submitted by your customers.
 
 ---
 
-### Step 4 — Environment File on the Server
+## Customer
 
-Create `/etc/znero/.env` (or place `.env` next to the binary) with production values:
+Customers connect to the platform via SMPP or HTTP API to send SMS traffic.
 
-```ini
-APP_ENV=production
-APP_HOST=127.0.0.1
-APP_PORT=8080
-DATABASE_URL=postgres://znero_app:strong_password_here@localhost:5432/znero_prod?sslmode=disable
-KAFKA_BROKERS=localhost:9092
-JWT_ACCESS_SECRET=<random 64+ char string>
-MFA_ENCRYPTION_KEY=<64 hex chars>
-SECRETS_ENCRYPTION_KEY=<64 hex chars>
-CORS_ALLOWED_ORIGINS=https://your-domain.com
-LOG_FORMAT=json
-LOG_LEVEL=info
-```
+### Dashboard
 
-Generate encryption keys on the server:
+- **Customer Dashboard** shows your own traffic metrics: messages sent, delivery rate, spend, and balance over time.
 
-```bash
-# 64 hex characters = 32 bytes
-openssl rand -hex 32
-```
+### My Rates
 
----
+- Go to **Rates → My SMS Rates** to see the per-destination rates you are being charged. Masking rates (for Sender IDs) and Non-Masking rates (for numeric senders) are shown separately.
 
-### Step 5 — Systemd Service for the Backend
+### My Wallet
 
-Create `/etc/systemd/system/znero.service`:
+- Go to **My Wallet** to see your current balance, credit limit (if on postpaid), and recent transactions.
+- If your account is prepaid, top-up requests go through your account manager or reseller.
+- Low balance will be shown as a warning on your dashboard.
 
-```ini
-[Unit]
-Description=Znero International SMS Platform
-After=network.target postgresql.service
+### My Invoices
 
-[Service]
-Type=simple
-User=znero
-WorkingDirectory=/opt/znero
-EnvironmentFile=/opt/znero/.env
-ExecStart=/opt/znero/znero -role=all
-Restart=always
-RestartSec=5
-StandardOutput=journal
-StandardError=journal
+- Go to **My Invoices** to view and download all invoices issued to your account.
 
-[Install]
-WantedBy=multi-user.target
-```
+### My Messages
 
-Enable and start:
+- Go to **My Messages** to search and filter your outbound traffic. You can filter by status (Delivered, Failed, Pending, etc.), destination, sender ID, and date range. Click any row to see full delivery details.
 
-```bash
-sudo systemctl daemon-reload
-sudo systemctl enable znero
-sudo systemctl start znero
-sudo systemctl status znero
-```
+### Connecting via SMPP
 
----
+Your SMPP credentials (system ID and password) are managed by your account manager or reseller. Use the following details to configure your SMPP client:
 
-### Step 6 — Nginx Reverse Proxy (aaPanel / cPanel Nginx)
+- Host and port are provided by your account manager.
+- System ID and password are found in the **API & Integration** section of your account.
+- Bind type: use `transceiver` for two-way traffic, `transmitter` for outbound only.
+- The TPS limit on your account is set by your account manager.
 
-In aaPanel: go to **Website → Add Site**, set the domain, then edit the site's Nginx config.  
-In cPanel with Nginx: edit the vhost config for your domain.
+### Connecting via HTTP API
 
-Replace the default location block with:
+Go to **API & Integration** to view your API keys and the HTTP submission endpoint and format.
 
-```nginx
-server {
-    listen 80;
-    server_name your-domain.com;
+### Sender IDs
 
-    # Serve SvelteKit static build
-    root /opt/znero/frontend/build;
-    index index.html;
+- Go to **Sender IDs** to view your approved sender names and submit new requests.
+- To request a new sender ID, click **New Request**, enter the sender name you want to use, and submit. It will appear as Pending until approved by your account manager or reseller.
 
-    # API and WebSocket proxy to Go backend
-    location /api/ {
-        proxy_pass         http://127.0.0.1:8080;
-        proxy_http_version 1.1;
-        proxy_set_header   Upgrade $http_upgrade;
-        proxy_set_header   Connection "upgrade";
-        proxy_set_header   Host $host;
-        proxy_set_header   X-Real-IP $remote_addr;
-        proxy_set_header   X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header   X-Forwarded-Proto $scheme;
-    }
+### Your Account
 
-    # SvelteKit client-side routing fallback
-    location / {
-        try_files $uri $uri/ /index.html;
-    }
-}
-```
-
-After saving, reload Nginx:
-
-```bash
-sudo nginx -t && sudo systemctl reload nginx
-```
-
-Enable HTTPS via **aaPanel → SSL → Let's Encrypt** or cPanel's **AutoSSL**.
-
----
-
-### Step 7 — Kafka in Production
-
-If running Kafka on the same server, start it as a systemd service pointing to your KRaft `server.properties`. Update `KAFKA_BROKERS` in `.env` to `localhost:9092`.
-
-For production scale, use a managed Kafka service (Confluent Cloud, AWS MSK, or Redpanda) and set `KAFKA_BROKERS` to the managed bootstrap address.
-
----
-
-### Updating the Application
-
-```bash
-# 1. Build new binary locally and upload to /opt/znero/znero
-# 2. Run any new migrations
-migrate -path ./migrations -database "$DATABASE_URL" up
-# 3. Restart the service
-sudo systemctl restart znero
-```
+- To change your password, click your avatar in the top-right and go to **Change Password**.
+- To review your active sessions, go to **Settings → Sessions** and revoke any you do not recognise.
